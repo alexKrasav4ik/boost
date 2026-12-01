@@ -1,15 +1,18 @@
 'use strict';
-// Random bots over real WebSockets. Usage: node test/bots.js <baseUrl> <gameId|new> <count> [seconds]
+// Random bots over real WebSockets.
+// Usage: node test/bots.js <baseUrl> <gameId|new> <count> [seconds] [tablesPerBot] [style: normal|allin]
 const base = process.argv[2] || 'http://localhost:3000';
 let gameId = process.argv[3] || 'new';
 const count = +process.argv[4] || 6;
 const seconds = +process.argv[5] || 30;
+const perBot = +process.argv[6] || 1;
+const style = process.argv[7] || 'normal';
 const wsUrl = base.replace(/^http/, 'ws') + '/ws';
 const stats = { states: 0, actions: 0, errors: [], hands: new Set() };
 
 async function main() {
   if (gameId === 'new') {
-    const r = await fetch(base + '/api/games', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Хост', buyIn: 200, settings: { sb: 1, bb: 2, buyIn: 200, maxBuyIn: 400, actionTime: 15 } }) });
+    const r = await fetch(base + '/api/games', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Хост', buyIn: 200, settings: { sb: 1, bb: 2, buyIn: 200, maxBuyIn: 400, actionTime: 15, minTable: 2 } }) });
     const j = await r.json();
     gameId = j.id;
     console.log('GAME', gameId, 'HOSTTOKEN', j.token);
@@ -24,45 +27,60 @@ async function main() {
 
 function bot(name) {
   const ws = new WebSocket(wsUrl);
-  let pending = null;
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', gameId }));
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
-    if (m.t === 'need_join') ws.send(JSON.stringify({ t: 'join', name, buyIn: 200 }));
+  const pending = {};
+  let opened = false;
+  const send = (o) => ws.send(JSON.stringify(o));
+  ws.onopen = () => send({ t: 'hello', gameId });
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.t === 'need_join') send({ t: 'join', name, buyIn: 200 });
     else if (m.t === 'error') stats.errors.push(name + ': ' + m.msg);
     else if (m.t === 'state') {
       stats.states++;
-      const T = m.table;
-      if (m.me.status === 'sitout' && m.me.chips <= 0) ws.send(JSON.stringify({ t: 'rebuy', amount: 200 }));
-      else if (m.me.status === 'sitout') ws.send(JSON.stringify({ t: 'sitout', value: false }));
-      if (!T) return;
-      stats.hands.add(T.no);
-      if (T.rit && T.rit.stage === 'choose' && T.rit.under === T.mySeat && pending !== 'rit' + T.id) {
-        pending = 'rit' + T.id;
-        setTimeout(() => ws.send(JSON.stringify({ t: 'rit', n: 1 + Math.floor(Math.random() * 3) })), 800);
-        return;
+      if (!opened && m.entries.length) {
+        opened = true;
+        for (let k = 1; k < perBot; k++) send({ t: 'addTable', amount: 200 });
       }
-      if (T.rit && T.rit.stage === 'accept' && T.rit.fav === T.mySeat && pending !== 'ra' + T.id) {
-        pending = 'ra' + T.id;
-        setTimeout(() => ws.send(JSON.stringify({ t: 'ritAnswer', yes: true })), 800);
-        return;
-      }
-      if (T.done) { if (Math.random() < 0.5) ws.send(JSON.stringify({ t: 'next' })); return; }
-      if (T.canFastFold && Math.random() < 0.1) { ws.send(JSON.stringify({ t: 'act', kind: 'fold' })); return; }
-      if (!T.legal || pending === T.id + T.toAct + ':' + T.currentBet + ':' + T.street) return;
-      pending = T.id + T.toAct + ':' + T.currentBet + ':' + T.street;
-      const L = T.legal;
-      setTimeout(() => {
-        const r = Math.random();
-        stats.actions++;
-        let msg;
-        if (r < 0.3 && !L.canCheck) msg = { t: 'act', kind: 'fold' };
-        else if (r < 0.85 || !L.canRaise) msg = { t: 'act', kind: L.canCheck ? 'check' : 'call' };
-        else msg = { t: 'act', kind: 'raise', amount: L.minRaiseTo + Math.floor(Math.random() * T.bb * 4) };
-        ws.send(JSON.stringify(msg));
-      }, 400 + Math.random() * 1200);
+      for (const E of m.entries) handle(E);
     }
   };
+  function handle(E) {
+    const T = E.table;
+    const e = E.id;
+    if (E.status === 'sitout' && E.chips <= 0 && pending[e] !== 'rb') { pending[e] = 'rb'; send({ t: 'rebuy', e, amount: 200 }); return; }
+    if (E.status === 'sitout' && E.chips > 0 && pending[e] !== 'back') { pending[e] = 'back'; send({ t: 'sitout', e, value: false }); return; }
+    if (!T) return;
+    stats.hands.add(T.no);
+    if (T.rit && T.rit.stage === 'choose' && T.rit.under === T.mySeat && pending[e] !== 'rit' + T.id) {
+      pending[e] = 'rit' + T.id;
+      setTimeout(() => send({ t: 'rit', e, n: 1 + Math.floor(Math.random() * 3) }), 800);
+      return;
+    }
+    if (T.rit && T.rit.stage === 'accept' && T.rit.fav === T.mySeat && pending[e] !== 'ra' + T.id) {
+      pending[e] = 'ra' + T.id;
+      setTimeout(() => send({ t: 'ritAnswer', e, yes: true }), 800);
+      return;
+    }
+    if (T.done) { if (Math.random() < 0.3) send({ t: 'next', e }); return; }
+    if (T.canFastFold && style === 'normal' && Math.random() < 0.05) { send({ t: 'act', e, kind: 'fold' }); return; }
+    const key = T.id + ':' + T.toAct + ':' + T.currentBet + ':' + T.street;
+    if (!T.legal || pending[e] === key) return;
+    pending[e] = key;
+    const L = T.legal;
+    setTimeout(() => {
+      const r = Math.random();
+      stats.actions++;
+      let msg;
+      if (style === 'allin') {
+        if (r < 0.05 && !L.canCheck) msg = { kind: 'fold' };
+        else if (r < 0.4 || !L.canRaise) msg = { kind: L.canCheck ? 'check' : 'call' };
+        else msg = { kind: 'raise', amount: L.maxRaiseTo };
+      } else if (r < 0.3 && !L.canCheck) msg = { kind: 'fold' };
+      else if (r < 0.85 || !L.canRaise) msg = { kind: L.canCheck ? 'check' : 'call' };
+      else msg = { kind: 'raise', amount: L.minRaiseTo + Math.floor(Math.random() * T.bb * 4) };
+      send({ t: 'act', e, ...msg });
+    }, 400 + Math.random() * 1200);
+  }
   ws.onclose = () => stats.errors.push(name + ' disconnected');
 }
 main();

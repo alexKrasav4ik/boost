@@ -3,12 +3,22 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const fmt = (n) => Number(n).toLocaleString('ru-RU');
-  const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(Math.abs(n));
   const netCls = (n) => (n > 0 ? 'pos-net' : n < 0 ? 'neg-net' : 'muted');
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch {} },
   };
+
+  // ---------- personal display settings
+  const prefs = { inBB: store.get('bp:inBB') === '1', muted: store.get('bp:muted') === '1' };
+  const curBB = () => (S ? S.game.settings.bb : 1);
+  // amount as chips or in big blinds
+  function A(n, bb = curBB()) {
+    if (!prefs.inBB) return fmt(n);
+    const v = Math.round((n / bb) * 10) / 10;
+    return v.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' ББ';
+  }
+  const signedA = (n, bb) => (n > 0 ? '+' : n < 0 ? '−' : '') + A(Math.abs(n), bb);
 
   const gameId = location.pathname.split('/')[2];
   let token = store.get('bp:' + gameId);
@@ -26,10 +36,8 @@
   let tab = 'chat';
   let lastNotice = 0;
   let lastChatLen = 0;
-  let actionKey = '';
-  let raiseTo = 0;
-  let wasMyTurn = false;
-  let muted = store.get('bp:muted') === '1';
+  let activeTab = null; // entry shown on phones
+  let hoverE = null; // entry under the mouse
   const sNow = () => Date.now() + offset;
 
   // ---------- connection
@@ -102,15 +110,18 @@
     });
   }
 
-  // ---------- cards
+  // ---------- cards (Pokerdom-style four-colour). New cards get a deal/flip animation;
+  // a negative animation-delay keeps it smooth across re-renders.
   const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
-  // Pokerdom-style four-colour cards. `anim` = [delayMs, firstSeenAt] for the deal/flip animation.
   const seenAt = new Map();
   function cardHtml(c, cls = '', animKey = null, stagger = 0, anim = 'deal') {
     let style = '';
     if (animKey) {
       const now = performance.now();
-      if (!seenAt.has(animKey)) seenAt.set(animKey, now);
+      if (!seenAt.has(animKey)) {
+        if (seenAt.size > 3000) seenAt.clear();
+        seenAt.set(animKey, now);
+      }
       const el = now - seenAt.get(animKey);
       if (el < 600 + stagger) {
         cls += ' ' + anim;
@@ -122,6 +133,52 @@
     return `<div class="card s-${c[1]} ${cls}"${style}><span class="ci"><b>${r}</b><i>${SUIT[c[1]]}</i></span><em${r === '10' ? ' class="ten"' : ''}>${r}</em></div>`;
   }
 
+  // ---------- tiles: one per open table slot
+  const tiles = new Map(); // entryId -> tile state
+  const DIMS = { land: [1000, 660], port: [440, 860] };
+
+  function makeTile(id) {
+    const el = document.createElement('section');
+    el.className = 'tile';
+    el.dataset.e = id;
+    const t = { id, el, mode: '', actionKey: '', tbarKey: '', raiseTo: 0, L: null, T: null, E: null, wasTurn: false, q: null };
+    el.addEventListener('click', (ev) => onTileClick(t, ev));
+    el.addEventListener('input', (ev) => onTileInput(t, ev));
+    el.addEventListener('change', (ev) => onTileChange(t, ev));
+    el.addEventListener('mouseenter', () => (hoverE = id));
+    el.addEventListener('mouseleave', () => { if (hoverE === id) hoverE = null; });
+    tiles.set(id, t);
+    return t;
+  }
+
+  function buildStage(t) {
+    t.el.innerHTML = `<div class="stage ${t.mode}">
+      <div class="tbar"></div>
+      <div class="twrap"><div class="felt"></div>
+        <div class="center"><div class="handno"></div><div class="boards"></div><div class="potbox"></div><div class="rbanner"></div></div>
+        <div class="seats"></div><div class="waiting hidden"></div></div>
+      <div class="actions"></div></div>`;
+    t.q = (sel) => t.el.querySelector(sel);
+    t.actionKey = '';
+    t.tbarKey = '';
+  }
+
+  // scale the fixed-size stage to fit its tile; pick the portrait layout for tall tiles
+  function fit(t) {
+    const w = t.el.clientWidth;
+    const h = t.el.clientHeight;
+    if (!w || !h) return;
+    const mode = w / h < 0.85 ? 'port' : 'land';
+    if (mode !== t.mode) {
+      t.mode = mode;
+      buildStage(t);
+    }
+    const [dw, dh] = DIMS[mode];
+    const s = Math.min(w / dw, h / dh, 1.6);
+    t.q('.stage').style.transform = `translate(${(w - dw * s) / 2}px, ${(h - dh * s) / 2}px) scale(${s})`;
+  }
+  window.addEventListener('resize', () => { if (S) render(); });
+
   // ---------- render
   function render() {
     if (!S || fatalShown) return;
@@ -131,25 +188,112 @@
     const st = game.settings;
     $('blinds').innerHTML = `Блайнды <b>${fmt(st.sb)}/${fmt(st.bb)}</b>${game.paused ? ' · <b>пауза</b>' : ''}`;
     $('poolChip').innerHTML = `Столов <b>${pool.tables}</b> · в очереди <b>${pool.queue}</b> · играют <b>${pool.playing}</b>`;
-    $('myChips').textContent = fmt(me.chips);
+    $('myChips').textContent = A(me.chips);
     const net = me.chips - me.buyIn;
-    $('myNet').innerHTML = `<span class="${netCls(net)}">${signed(net)}</span> <span class="muted hide-xs">· закуп ${fmt(me.buyIn)}</span>`;
-    $('btnSettings').classList.toggle('hidden', !me.isHost);
-    document.title = S.table && S.table.legal ? '● Ваш ход — Boost Poker' : 'Boost Poker';
+    $('myNet').innerHTML = `<span class="${netCls(net)}">${signedA(net)}</span>${me.wallet > 0 ? ` <span class="muted">· своб. ${A(me.wallet)}</span>` : ''}`;
+    $('btnHost').classList.toggle('hidden', !me.isHost);
+    $('btnAdd').disabled = me.left || S.entries.length >= game.maxTables;
+    $('btnLeave').classList.toggle('hidden', me.left);
 
     if (me.notice && me.notice.id !== lastNotice) {
       toast(me.notice.text, 5000);
       lastNotice = me.notice.id;
     }
-
-    if (S.table) renderTable(S.table);
-    else renderWaiting();
-    renderActions();
+    layout();
     renderSide();
+    const anyTurn = S.entries.some(isMyTurn);
+    document.title = anyTurn ? '● Ваш ход — Boost Poker' : 'Boost Poker';
+  }
 
-    const myTurn = !!(S.table && S.table.legal);
-    if (myTurn && !wasMyTurn) beep();
-    wasMyTurn = myTurn;
+  const ritMine = (T) => T.rit && ((T.rit.stage === 'choose' && T.rit.under === T.mySeat) || (T.rit.stage === 'accept' && T.rit.fav === T.mySeat));
+  const isMyTurn = (E) => !!(E && E.table && (E.table.legal || ritMine(E.table)));
+
+  function layout() {
+    const grid = $('grid');
+    const entries = S.entries;
+    const ids = entries.map((E) => E.id);
+    for (const [id, t] of tiles) if (!ids.includes(id)) { t.el.remove(); tiles.delete(id); }
+    if (S.me.left || !entries.length) {
+      grid.style.gridTemplateColumns = '1fr';
+      grid.style.gridTemplateRows = '1fr';
+      $('tabsBar').classList.add('hidden');
+      let box = grid.querySelector('.empty');
+      if (!box) { grid.innerHTML = '<div class="empty"></div>'; box = grid.querySelector('.empty'); }
+      const html = S.me.left
+        ? `<div><h2>Вы вышли из игры</h2><p class="muted">Ваш результат сохранён в «Итогах».</p><button class="primary" id="eRejoin">Вернуться в игру</button></div>`
+        : `<div><h2>У вас нет открытых столов</h2><p class="muted">Откройте стол, чтобы играть.</p><button class="primary" id="eOpen">Открыть стол</button></div>`;
+      if (box.dataset.html !== html) {
+        box.innerHTML = html;
+        box.dataset.html = html;
+        const r = $('eRejoin'); if (r) r.onclick = () => send({ t: 'rejoin' });
+        const o = $('eOpen'); if (o) o.onclick = openAddTable;
+      }
+      return;
+    }
+    const emptyBox = grid.querySelector('.empty');
+    if (emptyBox) emptyBox.remove();
+
+    const mobile = window.innerWidth < 700;
+    if (!ids.includes(activeTab)) activeTab = ids[0];
+    // on phones jump to the table that needs a decision
+    if (mobile && !isMyTurn(entries.find((E) => E.id === activeTab))) {
+      const urgent = entries.find(isMyTurn);
+      if (urgent) activeTab = urgent.id;
+    }
+    const visible = mobile ? entries.filter((E) => E.id === activeTab) : entries;
+
+    const tb = $('tabsBar');
+    const showTabs = mobile && entries.length > 1;
+    tb.classList.toggle('hidden', !showTabs);
+    if (showTabs) {
+      const html = entries.map((E, k) => `<button data-tab-e="${E.id}" class="${E.id === activeTab ? 'on' : ''} ${isMyTurn(E) ? 'turn' : ''}">Стол ${k + 1}${isMyTurn(E) ? ' ●' : ''}</button>`).join('');
+      if (tb.dataset.html !== html) {
+        tb.innerHTML = html;
+        tb.dataset.html = html;
+        tb.querySelectorAll('[data-tab-e]').forEach((b) => (b.onclick = () => { activeTab = b.dataset.tabE; render(); }));
+      }
+    }
+
+    const n = visible.length;
+    const W = grid.clientWidth || window.innerWidth;
+    const H = grid.clientHeight || window.innerHeight;
+    // choose the arrangement that gives the biggest tables
+    const scaleFor = (w, h) => {
+      const [dw, dh] = DIMS[w / h < 0.85 ? 'port' : 'land'];
+      return Math.min(w / dw, h / dh);
+    };
+    let cols = 1, rows = 1;
+    if (n === 2) {
+      if (scaleFor(W / 2, H) >= scaleFor(W, H / 2)) cols = 2; else rows = 2;
+    } else if (n >= 3) {
+      const opts = [[2, 2], [4, 1], [1, 4]].filter(([c, r]) => c * r >= n);
+      [cols, rows] = opts.reduce((a, b) => (scaleFor(W / b[0], H / b[1]) > scaleFor(W / a[0], H / a[1]) ? b : a));
+    }
+    grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+    grid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+
+    entries.forEach((E, k) => {
+      const t = tiles.get(E.id) || makeTile(E.id);
+      t.index = k;
+      t.E = E;
+      if (!visible.includes(E) && t.el.parentNode) t.el.remove();
+    });
+    visible.forEach((E, k) => {
+      const t = tiles.get(E.id);
+      if (grid.children[k] !== t.el) grid.insertBefore(t.el, grid.children[k] || null);
+    });
+    visible.forEach((E) => {
+      const t = tiles.get(E.id);
+      fit(t);
+      renderTile(t, E);
+    });
+    // turn alerts for every table, visible or not
+    entries.forEach((E) => {
+      const t = tiles.get(E.id);
+      const turn = isMyTurn(E);
+      if (turn && !t.wasTurn) beep();
+      t.wasTurn = turn;
+    });
   }
 
   const seatXY = (v, n, r) => {
@@ -157,17 +301,52 @@
     return [50 + r[0] * Math.cos(a), 50 + r[1] * Math.sin(a)];
   };
 
-  function renderTable(T) {
-    $('waiting').classList.add('hidden');
-    $('tableWrap').classList.remove('hidden');
-    $('handNo').textContent = `Раздача #${T.no}`;
-    const portrait = $('tableWrap').clientHeight > $('tableWrap').clientWidth;
-    const R = portrait ? [40, 41] : [44, 40];
-    const RB = portrait ? [25, 24] : [31, 25];
+  function renderTile(t, E) {
+    t.E = E;
+    if (!t.q) return;
+    t.el.classList.toggle('myturn', isMyTurn(E));
+    renderTbar(t, E);
+    if (E.table) {
+      t.q('.waiting').classList.add('hidden');
+      renderTable(t, E.table);
+    } else {
+      t.T = null;
+      t.q('.seats').innerHTML = '';
+      t.q('.boards').innerHTML = '';
+      t.q('.potbox').innerHTML = '';
+      t.q('.rbanner').innerHTML = '';
+      t.q('.handno').textContent = '';
+      renderWaiting(t, E);
+    }
+    renderActions(t, E);
+  }
+
+  function renderTbar(t, E) {
+    const name = `Стол ${t.index + 1}`;
+    const key = JSON.stringify([name, E.chips, E.sitOutBB, E.wantSitOut, E.closing, E.table && E.table.no, prefs.inBB, t.mode]);
+    if (key === t.tbarKey) return;
+    t.tbarKey = key;
+    const port = t.mode === 'port';
+    t.q('.tbar').innerHTML = `
+      <span class="tname">${name}</span>${E.table && !port ? `<span class="muted">#${E.table.no}</span>` : ''}
+      <span class="tstack">${A(E.chips)}</span>
+      <span class="spacer"></span>
+      <label title="Встать из-за стола, когда подойдёт ваш большой блайнд"><input type="checkbox" data-a="sitbb" ${E.sitOutBB ? 'checked' : ''}>Вне игры на ББ</label>
+      <button data-a="sit">${E.wantSitOut ? 'Вернуться' : port ? 'Пропуск' : 'Пропускать'}</button>
+      <button data-a="rebuy">${port ? 'Докуп' : 'Докупить'}</button>
+      <button data-a="close" class="x" title="Закрыть стол">✕</button>`;
+  }
+
+  function renderTable(t, T) {
+    t.T = T;
+    const port = t.mode === 'port';
+    const bb = T.bb;
+    t.q('.handno').textContent = T.boards && T.boards.length > 1 ? '' : `Раздача #${T.no}`;
+    const R = port ? [38, 40] : [44, 37];
+    const RB = port ? [16, 21] : [30, 24];
     const me = T.mySeat < 0 ? 0 : T.mySeat;
     const results = T.done && T.runResults ? T.runResults : null;
     const multi = T.boards && T.boards.length > 1;
-    // cards that made a winning hand, per board
     const winCards = (r) => new Set(results && results[r] ? results[r].cards : []);
     const seatWinCards = (i) => {
       const set = new Set();
@@ -186,38 +365,35 @@
         cards = s.cards.map((c, k) => cardHtml(c, results && wc.has(c) ? 'hl' : '', `${T.id}:h${i}:${c === '??' ? k : c}`, k * 90, 'flip')).join('');
       }
       let tag = '';
-      if (T.done && s.won > 0) tag = `<div class="tag win">+${fmt(s.won)}${s.handName && !multi ? ' · ' + esc(s.handName) : ''}</div>`;
+      if (T.done && s.won > 0) tag = `<div class="tag win">+${A(s.won, bb)}${s.handName && !multi ? ' · ' + esc(s.handName) : ''}</div>`;
       else if (T.done && s.handName && !multi) tag = `<div class="tag">${esc(s.handName)}</div>`;
       else if (s.equity != null) tag = `<div class="tag eq ${s.equity >= 50 ? 'up' : ''}">${s.allIn ? 'Олл-ин · ' : ''}${s.equity}%</div>`;
       else if (s.allIn) tag = `<div class="tag">Олл-ин</div>`;
-      else if (s.lastAction) tag = `<div class="tag">${esc(s.lastAction)}</div>`;
+      else if (s.lastAction && !/^(SB|BB) /.test(s.lastAction)) tag = `<div class="tag">${esc(actionText(s.lastAction, bb))}</div>`;
       const timer = s.turn ? `<div class="timer"><i data-timer></i></div>` : '';
       html += `<div class="${cls}" style="left:${x}%;top:${y}%">
         <div class="hole">${cards}</div>
-        <div class="plate"><span class="ps">${s.pos}</span><div class="nm">${esc(s.name)}</div><div class="st">${s.allIn && !T.done ? 'ALL-IN' : fmt(s.stack)}</div>${timer}</div>
+        <div class="plate"><span class="ps">${s.pos}</span><div class="nm">${esc(s.name)}</div><div class="st">${s.allIn && !T.done ? 'ALL-IN' : A(s.stack, bb)}</div>${timer}</div>
         ${tag}</div>`;
       if (s.bet > 0) {
         const [bx, by] = seatXY(v, T.n, RB);
-        html += `<div class="bet" style="left:${bx}%;top:${by}%">${fmt(s.bet)}</div>`;
+        html += `<div class="bet" style="left:${bx}%;top:${by}%">${A(s.bet, bb)}</div>`;
       }
       if (i === 0) {
         const [dx, dy] = seatXY(v + T.n / 18, T.n, [R[0] * 0.8, R[1] * 0.74]);
         html += `<div class="dealer" style="left:${dx}%;top:${dy}%">D</div>`;
       }
     });
-    $('seats').innerHTML = html;
+    t.q('.seats').innerHTML = html;
 
-    // boards: new cards fly in and flip; a flop is dealt one card after another
     const boards = T.boards && T.boards.length ? T.boards : [T.board];
-    const base = multi ? Math.min(...boards.map((b) => b.length), T.board.length) : 0;
     let bh = '';
     boards.forEach((b, r) => {
       const wc = winCards(r);
-      const firstNew = b.length === 3 ? 0 : b.length - 1; // flop: stagger 3 cards
       const cardsH = b.map((c, k) => {
         const cls = results ? (wc.has(c) ? 'hl' : 'dim') : '';
-        const stagger = k >= firstNew && b.length === 3 ? k * 160 : 0;
-        return cardHtml(c, cls + (multi && k < base && r > 0 ? ' shared' : ''), `${T.id}:b${r}:${c}`, stagger);
+        const stagger = b.length === 3 ? k * 160 : 0;
+        return cardHtml(c, cls, `${T.id}:b${r}:${c}`, stagger);
       }).join('');
       const slots = Array.from({ length: 5 - b.length }, () => '<div class="card slot"></div>').join('');
       let label = '';
@@ -229,59 +405,51 @@
       }
       bh += `<div class="board${multi ? ' small' : ''}">${multi ? `<span class="run-no">${r + 1}</span>` : ''}${cardsH}${slots}${label}</div>`;
     });
-    $('board').innerHTML = bh;
+    t.q('.boards').innerHTML = bh;
 
+    let pot = '';
     if (T.done && T.pots) {
-      $('pot').innerHTML = T.pots.length > 1
-        ? `<div class="pot">${T.pots.map((p, k) => `${k ? 'Сайд' : 'Банк'} ${fmt(p.amount)}`).join(' · ')}</div>`
-        : `<div class="pot">Банк ${fmt(T.pots[0].amount)}</div>`;
-    } else {
-      $('pot').innerHTML = T.potTotal > 0 ? `<div class="pot">Банк ${fmt(T.potTotal)}</div>` : '';
-    }
+      pot = T.pots.length > 1
+        ? `<div class="pot">${T.pots.map((p, k) => `${k ? 'Сайд' : 'Банк'} ${A(p.amount, bb)}`).join(' · ')}</div>`
+        : `<div class="pot">Банк ${A(T.pots[0].amount, bb)}</div>`;
+    } else if (T.potTotal > 0) pot = `<div class="pot">Банк ${A(T.potTotal, bb)}</div>`;
+    t.q('.potbox').innerHTML = pot;
+
     let banner = '';
     if (T.done) {
       const mine = T.seats[T.mySeat];
-      if (mine) banner = `<div class="result-banner">Вы: <b class="${netCls(mine.net)}">${signed(mine.net)}</b></div>`;
+      if (mine) banner = `<div class="result-banner">Вы: <b class="${netCls(mine.net)}">${signedA(mine.net, bb)}</b></div>`;
     } else if (T.rit && T.rit.stage !== 'done') {
       banner = `<div class="result-banner">Олл-ин · ${T.rit.stage === 'choose' ? `${esc(T.seats[T.rit.under].name)} выбирает, сколько раз крутить` : `${esc(T.seats[T.rit.fav].name)} решает: крутить ${T.rit.offer} раза?`}</div>`;
     } else if (T.runout && multi) banner = `<div class="result-banner">Крутим ${boards.length} раза</div>`;
-    $('resultBanner').innerHTML = banner;
+    t.q('.rbanner').innerHTML = banner;
   }
 
-  function renderWaiting() {
-    $('tableWrap').classList.add('hidden');
-    const w = $('waiting');
+  // "Рейз 30" -> "Рейз 15 ББ" when amounts are shown in big blinds
+  function actionText(s, bb) {
+    if (!prefs.inBB) return s;
+    return s.replace(/(\d[\d\s]*)$/, (m) => A(+m.replace(/\s/g, ''), bb));
+  }
+
+  function renderWaiting(t, E) {
+    const w = t.q('.waiting');
     w.classList.remove('hidden');
-    const { me, pool, game } = S;
-    let html = '';
-    if (me.status === 'left') {
-      html = `<h2>Вы вышли из игры</h2><div class="muted">Ваш результат сохранён в «Итогах».</div><button class="primary" id="wRejoin">Вернуться в игру</button>`;
-    } else if (me.stack <= 0 && me.chips <= 0) {
-      html = `<h2>Фишки закончились</h2><div class="muted">Докупитесь, чтобы продолжить.</div><button class="primary" id="wRebuy">Докупить</button>`;
-    } else if (me.status === 'sitout') {
-      html = `<div class="pulse">II</div><h2>Вы пропускаете раздачи</h2><div class="muted">Фишки: ${fmt(me.chips)}</div><button class="primary" id="wBack">Вернуться в игру</button>`;
-    } else {
-      const waitedS = Math.max(0, Math.floor((sNow() - me.queuedAt) / 1000));
-      html = `<div class="pulse">${pool.queue}</div>
-        <h2>${game.paused ? 'Игра на паузе' : 'Ищем стол…'}</h2>
+    const { pool, game } = S;
+    let html;
+    if (E.closing) html = `<h2>Стол закрывается</h2><div class="muted">Фишки вернутся после текущей раздачи.</div>`;
+    else if (E.status === 'sitout' && E.chips <= 0) html = `<h2>Фишки закончились</h2><div class="muted">Докупитесь, чтобы играть на этом столе.</div><button class="primary" data-a="rebuy">Докупить</button>`;
+    else if (E.status === 'sitout') html = `<div class="pulse">II</div><h2>Вы пропускаете раздачи</h2><div class="muted">Стек: ${A(E.chips)}</div><button class="primary" data-a="back">Вернуться в игру</button>`;
+    else {
+      const waited = Math.max(0, Math.floor((sNow() - E.queuedAt) / 1000));
+      html = `<div class="pulse">${pool.queue}</div><h2>${game.paused ? 'Игра на паузе' : 'Ищем стол…'}</h2>
         <div class="muted">${game.paused ? 'Хост скоро продолжит игру' : 'Стол соберётся, как только освободятся игроки'}</div>
-        <div class="pool-stats"><span class="chip">В очереди <b>${pool.queue}</b></span><span class="chip">Играют <b>${pool.playing}</b></span><span class="chip">Столов <b>${pool.tables}</b></span><span class="chip">Ждёте <b data-wait>${waitedS}</b> с</span></div>
-        <button class="ghost" id="wSit">Пропускать раздачи</button>`;
+        <div class="pool-stats"><span class="chip">В очереди <b>${pool.queue}</b></span><span class="chip">Играют <b>${pool.playing}</b></span><span class="chip">Ждёте <b data-wait>${waited}</b> с</span></div>`;
     }
-    const lh = me.history[0];
-    if (lh) {
-      html += `<div class="last-hand"><span class="muted">Прошлая #${lh.no}</span><div class="mini">${lh.cards.map((c) => cardHtml(c)).join('')}</div>
-        <div class="mini">${lh.board.map((c) => cardHtml(c)).join('')}</div><b class="${netCls(lh.net)}">${signed(lh.net)}</b></div>`;
-    }
-    w.innerHTML = html;
-    const on = (id, f) => { const el = $(id); if (el) el.onclick = f; };
-    on('wRejoin', () => send({ t: 'rejoin' }));
-    on('wRebuy', openRebuy);
-    on('wBack', () => send({ t: 'sitout', value: false }));
-    on('wSit', () => send({ t: 'sitout', value: true }));
+    const key = html.replace(/data-wait>\d+/, '');
+    if (w.dataset.key !== key) { w.innerHTML = `<div>${html}</div>`; w.dataset.key = key; }
   }
 
-  // ---------- actions
+  // ---------- actions (per tile)
   function presets(T, L) {
     const bb = T.bb;
     const out = [];
@@ -298,51 +466,45 @@
     return out;
   }
 
-  function renderActions() {
-    const el = $('actions');
-    const T = S.table;
-    const me = S.me;
+  function renderActions(t, E) {
+    const el = t.q('.actions');
+    const T = E.table;
     let mode, key;
-    if (!T) { mode = 'none'; key = 'none'; }
-    else if (T.done) { mode = 'done'; key = 'done' + T.id; }
+    if (!T) { mode = 'none'; key = 'none' + E.status; }
     else if (T.rit && T.rit.stage === 'choose' && T.rit.under === T.mySeat) { mode = 'ritChoose'; key = 'rc' + T.id; }
     else if (T.rit && T.rit.stage === 'accept' && T.rit.fav === T.mySeat) { mode = 'ritAccept'; key = 'ra' + T.id; }
+    else if (T.done) { mode = 'done'; key = 'done' + T.id; }
     else if (T.legal) { mode = 'turn'; key = ['turn', T.id, T.street, T.currentBet, JSON.stringify(T.legal)].join('|'); }
     else if (T.canFastFold) { mode = 'ff'; key = 'ff' + T.id; }
     else { mode = 'wait'; key = 'wait' + T.id + (T.rit ? T.rit.stage : '') + T.runout; }
-    if (key === actionKey) return;
-    actionKey = key;
+    key += '|' + prefs.inBB + t.mode;
+    if (key === t.actionKey) return;
+    t.actionKey = key;
+    t.L = null;
 
     if (mode === 'none') {
-      el.innerHTML = me.status === 'queue' ? `<span class="hint">Сброс карт = мгновенный переход за новый стол. Горячие клавиши: F — фолд, C — чек/колл, R — рейз.</span>` : '';
-      return;
-    }
-    if (mode === 'done') {
-      el.innerHTML = `<button class="big primary" id="aNext">Дальше <span data-left></span></button><span class="hint">Следующий стол — сразу после нажатия</span>`;
-      $('aNext').onclick = () => send({ t: 'next' });
+      el.innerHTML = E.status === 'queue' ? `<span class="hint">Фолд = мгновенный переход за новый стол. Клавиши: F — фолд, C — чек/колл, R — рейз.</span>` : '';
       return;
     }
     if (mode === 'ritChoose') {
       const eq = T.seats[T.mySeat].equity;
-      el.innerHTML = `<span class="rit-q">Олл-ин${eq != null ? ` · у вас ${eq}%` : ''}. Сколько раз крутить борд?</span>
-        <button class="big btn-call" data-runs="1">1 раз</button><button class="big btn-raise" data-runs="2">2 раза</button><button class="big btn-raise" data-runs="3">3 раза</button>
+      el.innerHTML = `<span class="rit-q">Олл-ин${eq != null ? ` · у вас ${eq}%` : ''}. Сколько раз крутить?</span>
+        <button class="big btn-call" data-a="runs" data-n="1">1 раз</button><button class="big btn-raise" data-a="runs" data-n="2">2 раза</button><button class="big btn-raise" data-a="runs" data-n="3">3 раза</button>
         <span class="hint" data-rit-left></span>`;
-      el.querySelectorAll('[data-runs]').forEach((b) => (b.onclick = () => send({ t: 'rit', n: +b.dataset.runs })));
-      beep();
       return;
     }
     if (mode === 'ritAccept') {
       const eq = T.seats[T.mySeat].equity;
       el.innerHTML = `<span class="rit-q">Соперник предлагает крутить <b>${T.rit.offer}</b> раза${eq != null ? ` (у вас ${eq}%)` : ''}</span>
-        <button class="big btn-raise" id="ritYes">Принять</button><button class="big btn-fold" id="ritNo">Отказать</button><span class="hint" data-rit-left></span>`;
-      $('ritYes').onclick = () => send({ t: 'ritAnswer', yes: true });
-      $('ritNo').onclick = () => send({ t: 'ritAnswer', yes: false });
-      beep();
+        <button class="big btn-raise" data-a="ritYes">Принять</button><button class="big btn-fold" data-a="ritNo">Отказать</button><span class="hint" data-rit-left></span>`;
+      return;
+    }
+    if (mode === 'done') {
+      el.innerHTML = `<button class="big primary" data-a="next">Дальше <span data-left></span></button>`;
       return;
     }
     if (mode === 'ff') {
-      el.innerHTML = `<button class="big btn-ff" id="aFF">Быстрый фолд<kbd>F</kbd></button><span class="hint">Сбросить сейчас и сразу перейти за новый стол.<br>Остальные увидят ваш фолд, когда дойдёт очередь.</span>`;
-      $('aFF').onclick = () => send({ t: 'act', kind: 'fold' });
+      el.innerHTML = `<button class="big btn-ff" data-a="fold">Быстрый фолд<kbd>F</kbd></button><span class="hint">Сбросить сейчас и сразу перейти за новый стол</span>`;
       return;
     }
     if (mode === 'wait') {
@@ -351,75 +513,149 @@
       return;
     }
     const L = T.legal;
-    raiseTo = L.minRaiseTo;
-    let html = `<button class="big btn-fold" id="aFold">Фолд<kbd>F</kbd></button>`;
+    const bb = T.bb;
+    t.L = L;
+    t.raiseTo = L.minRaiseTo;
+    let html = `<button class="big btn-fold" data-a="fold">Фолд<kbd>F</kbd></button>`;
     html += L.canCheck
-      ? `<button class="big btn-call" id="aCall">Чек<kbd>C</kbd></button>`
-      : `<button class="big btn-call" id="aCall">Колл ${fmt(L.callAmount)}<kbd>C</kbd></button>`;
+      ? `<button class="big btn-call" data-a="call">Чек<kbd>C</kbd></button>`
+      : `<button class="big btn-call" data-a="call">Колл ${A(L.callAmount, bb)}<kbd>C</kbd></button>`;
     if (L.canRaise) {
       const word = L.isBet ? 'Бет' : 'Рейз до';
-      html += `<button class="big btn-raise" id="aRaise">${word} <span id="raiseLbl">${fmt(raiseTo)}</span><kbd>R</kbd></button>`;
+      html += `<button class="big btn-raise" data-a="raise">${word} <span class="raiseLbl">${A(t.raiseTo, bb)}</span><kbd>R</kbd></button>`;
       if (L.maxRaiseTo > L.minRaiseTo) {
-        html += `<div class="sizing">${presets(T, L).map(([lbl, v]) => `<button data-v="${v}">${lbl}</button>`).join('')}
-          <input type="range" id="raiseRange" min="${L.minRaiseTo}" max="${L.maxRaiseTo}" step="1" value="${raiseTo}">
-          <input type="number" id="raiseNum" min="${L.minRaiseTo}" max="${L.maxRaiseTo}" value="${raiseTo}"></div>`;
+        const toIn = (v) => (prefs.inBB ? Math.round((v / bb) * 10) / 10 : v);
+        html += `<div class="sizing">${presets(T, L).map(([lbl, v]) => `<button data-a="preset" data-v="${v}">${lbl}</button>`).join('')}
+          <input type="range" class="raiseRange" min="${L.minRaiseTo}" max="${L.maxRaiseTo}" step="1" value="${t.raiseTo}">
+          <input type="number" class="raiseNum" min="${toIn(L.minRaiseTo)}" max="${toIn(L.maxRaiseTo)}" step="${prefs.inBB ? 0.1 : 1}" value="${toIn(t.raiseTo)}"></div>`;
       }
     }
     el.innerHTML = html;
-    $('aFold').onclick = () => {
-      if (L.canCheck && !confirm('Можно чекнуть бесплатно. Всё равно сбросить?')) return;
-      send({ t: 'act', kind: 'fold' });
-    };
-    $('aCall').onclick = () => send({ t: 'act', kind: L.canCheck ? 'check' : 'call' });
-    if (L.canRaise) {
-      const setR = (v, from) => {
-        v = Math.max(L.minRaiseTo, Math.min(L.maxRaiseTo, Math.round(+v || 0)));
-        raiseTo = v;
-        $('raiseLbl').textContent = v === L.maxRaiseTo ? `${fmt(v)} (олл-ин)` : fmt(v);
-        if ($('raiseRange') && from !== 'range') $('raiseRange').value = v;
-        if ($('raiseNum') && from !== 'num') $('raiseNum').value = v;
-      };
-      $('aRaise').onclick = () => send({ t: 'act', kind: 'raise', amount: raiseTo });
-      el.querySelectorAll('.sizing button').forEach((b) => (b.onclick = () => setR(b.dataset.v)));
-      if ($('raiseRange')) {
-        $('raiseRange').oninput = (e) => setR(e.target.value, 'range');
-        $('raiseNum').oninput = (e) => { raiseTo = Math.max(L.minRaiseTo, Math.min(L.maxRaiseTo, +e.target.value || 0)); $('raiseLbl').textContent = fmt(raiseTo); };
-        $('raiseNum').onchange = (e) => setR(e.target.value, 'num');
-        $('raiseNum').onkeydown = (e) => { if (e.key === 'Enter') { setR(e.target.value); $('aRaise').click(); } };
+  }
+
+  function setRaise(t, v, from) {
+    const L = t.L;
+    const T = t.T;
+    if (!L || !T) return;
+    v = Math.max(L.minRaiseTo, Math.min(L.maxRaiseTo, Math.round(+v || 0)));
+    t.raiseTo = v;
+    const lbl = t.q('.raiseLbl');
+    if (lbl) lbl.textContent = v === L.maxRaiseTo ? `${A(v, T.bb)} (олл-ин)` : A(v, T.bb);
+    const range = t.q('.raiseRange');
+    const num = t.q('.raiseNum');
+    if (range && from !== 'range') range.value = v;
+    if (num && from !== 'num') num.value = prefs.inBB ? Math.round((v / T.bb) * 10) / 10 : v;
+  }
+
+  function act(t, a, data = {}) {
+    const E = t.E;
+    if (!E) return;
+    const T = E.table;
+    switch (a) {
+      case 'fold':
+        if (T && T.legal && T.legal.canCheck && !confirm('Можно чекнуть бесплатно. Всё равно сбросить?')) return;
+        return send({ t: 'act', e: E.id, kind: 'fold' });
+      case 'call': return T && T.legal && send({ t: 'act', e: E.id, kind: T.legal.canCheck ? 'check' : 'call' });
+      case 'raise': return send({ t: 'act', e: E.id, kind: 'raise', amount: t.raiseTo });
+      case 'next': return send({ t: 'next', e: E.id });
+      case 'runs': return send({ t: 'rit', e: E.id, n: +data.n });
+      case 'ritYes': return send({ t: 'ritAnswer', e: E.id, yes: true });
+      case 'ritNo': return send({ t: 'ritAnswer', e: E.id, yes: false });
+      case 'sit': return send({ t: 'sitout', e: E.id, value: !E.wantSitOut });
+      case 'back': return send({ t: 'sitout', e: E.id, value: false });
+      case 'rebuy': return openRebuy(E);
+      case 'close': {
+        const msg = E.table ? 'Закрыть этот стол? Карты будут сброшены, фишки вернутся в свободные.' : 'Закрыть этот стол? Фишки вернутся в свободные.';
+        if (confirm(msg)) send({ t: 'closeTable', e: E.id });
+        return;
       }
     }
   }
 
+  function onTileClick(t, ev) {
+    const b = ev.target.closest('[data-a]');
+    if (!b || b.tagName === 'INPUT') return;
+    const a = b.dataset.a;
+    if (a === 'preset') return setRaise(t, b.dataset.v);
+    act(t, a, b.dataset);
+  }
+  function onTileInput(t, ev) {
+    const el = ev.target;
+    if (el.classList.contains('raiseRange')) setRaise(t, el.value, 'range');
+    else if (el.classList.contains('raiseNum') && t.T && t.L) {
+      const v = prefs.inBB ? Math.round(+el.value * t.T.bb) : +el.value;
+      t.raiseTo = Math.max(t.L.minRaiseTo, Math.min(t.L.maxRaiseTo, v || 0));
+      const lbl = t.q('.raiseLbl');
+      if (lbl) lbl.textContent = A(t.raiseTo, t.T.bb);
+      const range = t.q('.raiseRange');
+      if (range) range.value = t.raiseTo;
+    }
+  }
+  function onTileChange(t, ev) {
+    const el = ev.target;
+    if (el.dataset.a === 'sitbb') send({ t: 'sitoutBB', e: t.id, value: el.checked });
+    else if (el.classList.contains('raiseNum') && t.T) setRaise(t, prefs.inBB ? +el.value * t.T.bb : el.value, 'num');
+  }
+
+  // hotkeys go to the hovered table if it needs you, otherwise to the most urgent one
+  function hotTarget() {
+    const hov = tiles.get(hoverE);
+    if (hov && hov.E && hov.E.table && hov.E.table.legal) return hov;
+    let best = null;
+    for (const t of tiles.values()) {
+      const T = t.E && t.E.table;
+      if (T && T.legal && (!best || T.deadline < best.E.table.deadline)) best = t;
+    }
+    return best;
+  }
   document.addEventListener('keydown', (e) => {
-    if (!S || !S.table || e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey || e.altKey) return;
-    const T = S.table;
+    if (!S) return;
+    if (e.target.tagName === 'INPUT') {
+      if (e.key === 'Enter' && e.target.classList.contains('raiseNum')) {
+        const t = tiles.get(e.target.closest('.tile').dataset.e);
+        if (t && t.T) { setRaise(t, prefs.inBB ? +e.target.value * t.T.bb : e.target.value, 'num'); act(t, 'raise'); }
+      }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || $('modalRoot').firstChild) return;
     const k = e.key.toLowerCase();
+    const t = hotTarget();
     if (k === 'f' || k === 'а') {
-      if (T.legal) $('aFold')?.click();
-      else if (T.canFastFold) send({ t: 'act', kind: 'fold' });
-    } else if ((k === 'c' || k === 'с' || k === 'k' || k === 'л') && T.legal) $('aCall')?.click();
-    else if ((k === 'r' || k === 'к') && T.legal) $('aRaise')?.click();
-    else if ((k === ' ' || k === 'enter') && T.done) { e.preventDefault(); send({ t: 'next' }); }
+      if (t) act(t, 'fold');
+      else {
+        const hov = tiles.get(hoverE);
+        if (hov && hov.E && hov.E.table && hov.E.table.canFastFold) act(hov, 'fold');
+      }
+    } else if ((k === 'c' || k === 'с' || k === 'k' || k === 'л') && t) act(t, 'call');
+    else if ((k === 'r' || k === 'к') && t && t.L && t.L.canRaise) act(t, 'raise');
+    else if (k === ' ' || k === 'enter') {
+      const done = [...tiles.values()].find((x) => x.E && x.E.table && x.E.table.done && (!hoverE || x.id === hoverE));
+      if (done) { e.preventDefault(); act(done, 'next'); }
+    }
   });
 
   // ---------- timers (smooth)
   function frame() {
-    if (S && S.table) {
-      const T = S.table;
-      const bar = document.querySelector('[data-timer]');
-      if (bar && T.deadline) {
-        const left = Math.max(0, T.deadline - sNow());
-        const frac = T.turnLimit ? left / T.turnLimit : 0;
-        bar.style.width = (frac * 100).toFixed(1) + '%';
-        bar.classList.toggle('low', left < 6000);
+    if (S) {
+      for (const t of tiles.values()) {
+        if (!t.el.isConnected || !t.E) continue;
+        const T = t.E.table;
+        if (T) {
+          const bar = t.el.querySelector('[data-timer]');
+          if (bar && T.deadline) {
+            const left = Math.max(0, T.deadline - sNow());
+            bar.style.width = ((T.turnLimit ? left / T.turnLimit : 0) * 100).toFixed(1) + '%';
+            bar.classList.toggle('low', left < 6000);
+          }
+          const nl = t.el.querySelector('[data-left]');
+          if (nl && T.endAt) nl.textContent = `(${Math.max(0, Math.ceil((T.endAt - sNow()) / 1000))})`;
+          const rl = t.el.querySelector('[data-rit-left]');
+          if (rl && T.rit && T.rit.deadline) rl.textContent = `${Math.max(0, Math.ceil((T.rit.deadline - sNow()) / 1000))} с`;
+        } else {
+          const w = t.el.querySelector('[data-wait]');
+          if (w && t.E.queuedAt) w.textContent = Math.max(0, Math.floor((sNow() - t.E.queuedAt) / 1000));
+        }
       }
-      const rl = document.querySelector('[data-rit-left]');
-      if (rl && T.rit && T.rit.deadline) rl.textContent = `${Math.max(0, Math.ceil((T.rit.deadline - sNow()) / 1000))} с`;
-      const nl = document.querySelector('[data-left]');
-      if (nl && T.endAt) nl.textContent = `(${Math.max(0, Math.ceil((T.endAt - sNow()) / 1000))})`;
-    } else if (S) {
-      const w = document.querySelector('[data-wait]');
-      if (w && S.me.queuedAt) w.textContent = Math.max(0, Math.floor((sNow() - S.me.queuedAt) / 1000));
     }
     requestAnimationFrame(frame);
   }
@@ -428,7 +664,7 @@
   // ---------- sound
   let actx = null;
   function beep() {
-    if (muted) return;
+    if (prefs.muted) return;
     try {
       actx = actx || new (window.AudioContext || window.webkitAudioContext)();
       const o = actx.createOscillator();
@@ -443,12 +679,20 @@
     } catch {}
   }
 
-  // ---------- side panel
-  document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => {
+  // ---------- side drawer
+  document.querySelectorAll('.tabs button[data-tab]').forEach((b) => (b.onclick = () => {
     tab = b.dataset.tab;
-    document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+    document.querySelectorAll('.tabs button[data-tab]').forEach((x) => x.classList.toggle('on', x === b));
     renderSide(true);
   }));
+  function focusTable() {
+    const ids = [hoverE, activeTab, ...S.entries.map((E) => E.id)];
+    for (const id of ids) {
+      const E = S.entries.find((x) => x.id === id);
+      if (E && E.table) return E.table;
+    }
+    return null;
+  }
   function renderSide(force) {
     const pane = $('pane');
     const atBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
@@ -456,17 +700,18 @@
     let html = '';
     if (tab === 'chat') {
       html = S.chat.map((m) => (m.sys ? `<div class="msg sys">${esc(m.text)}</div>` : `<div class="msg"><b>${esc(m.name)}:</b> ${esc(m.text)}</div>`)).join('') || '<div class="muted">Пока тихо.</div>';
-      if (S.chat.length !== lastChatLen && !force && lastChatLen && !$('side').classList.contains('open') && window.innerWidth <= 900) {
+      if (S.chat.length !== lastChatLen && lastChatLen && !$('side').classList.contains('open')) {
         const last = S.chat[S.chat.length - 1];
-        if (last && !last.sys) $('btnSide').textContent = 'Чат •';
+        if (last && !last.sys) $('btnSide').classList.add('dot');
       }
       lastChatLen = S.chat.length;
     } else if (tab === 'log') {
-      html = S.table ? S.table.log.map((l) => `<div class="msg">${esc(l)}</div>`).join('') : '<div class="muted">Вы сейчас не за столом.</div>';
+      const T = focusTable();
+      html = T ? T.log.map((l) => `<div class="msg">${esc(l)}</div>`).join('') : '<div class="muted">Вы сейчас не за столом.</div>';
     } else {
       html = S.me.history.map((h) => `<div class="hist"><div class="mini">${h.cards.map((c) => cardHtml(c)).join('')}</div>
         <div class="meta"><div>#${h.no} · ${esc(h.pos)} · ${esc(h.result || '')}</div><div class="muted">${h.board.length ? h.board.map((c) => (c[0] === 'T' ? '10' : c[0]) + SUIT[c[1]]).join(' ') : 'до флопа'}</div></div>
-        <b class="${netCls(h.net)}">${signed(h.net)}</b></div>`).join('') || '<div class="muted">Раздач ещё не было.</div>';
+        <b class="${netCls(h.net)}">${signedA(h.net)}</b></div>`).join('') || '<div class="muted">Раздач ещё не было.</div>';
     }
     if (pane.dataset.html !== html) {
       pane.innerHTML = html;
@@ -482,9 +727,10 @@
   });
   $('btnSide').onclick = () => {
     $('side').classList.toggle('open');
-    $('btnSide').textContent = 'Чат';
+    $('btnSide').classList.remove('dot');
+    if (S) renderSide(true);
   };
-  $('stage').addEventListener('click', () => $('side').classList.remove('open'));
+  $('sideClose').onclick = () => $('side').classList.remove('open');
 
   // ---------- top buttons
   $('btnInvite').onclick = async () => {
@@ -492,51 +738,74 @@
     try { await navigator.clipboard.writeText(url); toast('Ссылка скопирована: ' + url); }
     catch { modal(`<h3>Ссылка для друзей</h3><input type="text" value="${esc(url)}" onclick="this.select()" readonly><div class="btns"><button onclick="document.getElementById('modalRoot').innerHTML=''">Закрыть</button></div>`); }
   };
-  $('btnRebuy').onclick = openRebuy;
-  function openRebuy() {
+  $('btnLeave').onclick = () => {
+    if (confirm('Выйти из игры? Все ваши столы закроются (раздачи, где вы в олл-ине, доиграются). Результат сохранится в «Итогах», вернуться можно по ссылке.')) send({ t: 'leave' });
+  };
+  $('btnAdd').onclick = openAddTable;
+
+  function openAddTable() {
     const st = S.game.settings;
-    const max = st.maxBuyIn - S.me.chips;
-    if (max <= 0) return toast(`Ваш стек уже не меньше максимума (${fmt(st.maxBuyIn)})`);
-    const m = modal(`<h3>Докупить фишки</h3>
-      <div class="muted">Сейчас у вас ${fmt(S.me.chips)}. Максимальный стек — ${fmt(st.maxBuyIn)}. Если вы в раздаче, фишки добавятся к следующей.</div>
+    const n = S.entries.length;
+    if (n >= S.game.maxTables) return toast(`Можно играть максимум ${S.game.maxTables} стола`);
+    const def = S.me.wallet > 0 ? Math.min(S.me.wallet, st.maxBuyIn) : st.buyIn;
+    const m = modal(`<h3>Открыть ${n ? 'ещё один ' : ''}стол</h3>
+      <div class="muted">Сколько фишек взять на стол (до ${fmt(st.maxBuyIn)}).${S.me.wallet > 0 ? ` Сначала берутся свободные фишки (${fmt(S.me.wallet)}), остальное — докупка.` : ' Это будет докупка, она попадёт в «Итоги».'}</div>
+      <input type="number" id="atAmt" min="1" max="${st.maxBuyIn}" value="${def}">
+      <div class="btns"><button id="atCancel">Отмена</button><button class="primary" id="atGo">Открыть стол</button></div>`);
+    $('atAmt').focus();
+    $('atCancel').onclick = closeModal;
+    $('atGo').onclick = () => { send({ t: 'addTable', amount: +$('atAmt').value }); closeModal(); };
+    m.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('atGo').click(); });
+  }
+
+  function openRebuy(E) {
+    const st = S.game.settings;
+    const max = st.maxBuyIn - E.chips;
+    if (max <= 0) return toast(`Стек на этом столе уже не меньше максимума (${fmt(st.maxBuyIn)})`);
+    const m = modal(`<h3>Докупить фишки на стол</h3>
+      <div class="muted">Сейчас на столе ${fmt(E.chips)}, максимум — ${fmt(st.maxBuyIn)}.${S.me.wallet > 0 ? ` Сначала берутся свободные фишки (${fmt(S.me.wallet)}).` : ''} Если вы в раздаче, фишки добавятся к следующей.</div>
       <input type="number" id="rbAmt" min="1" max="${max}" value="${Math.min(max, st.buyIn)}">
       <div class="btns"><button id="rbMax">До максимума (${fmt(max)})</button><button class="primary" id="rbGo">Докупить</button></div>`);
     $('rbAmt').focus();
     $('rbMax').onclick = () => ($('rbAmt').value = max);
-    $('rbGo').onclick = () => { send({ t: 'rebuy', amount: +$('rbAmt').value }); closeModal(); };
+    $('rbGo').onclick = () => { send({ t: 'rebuy', e: E.id, amount: +$('rbAmt').value }); closeModal(); };
     m.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('rbGo').click(); });
   }
 
+  $('btnPrefs').onclick = () => {
+    modal(`<h3>Настройки отображения</h3>
+      <label class="check"><input type="checkbox" id="pfBB" ${prefs.inBB ? 'checked' : ''}> Показывать банк, ставки и стеки в больших блайндах (ББ)</label>
+      <label class="check"><input type="checkbox" id="pfSound" ${!prefs.muted ? 'checked' : ''}> Звук, когда ваш ход</label>
+      <div class="muted" style="font-size:13px">Эти настройки только для вас и сохраняются в этом браузере.</div>
+      <div class="btns"><button class="primary" id="pfOk">Готово</button></div>`);
+    $('pfBB').onchange = (e) => { prefs.inBB = e.target.checked; store.set('bp:inBB', prefs.inBB ? '1' : '0'); render(); };
+    $('pfSound').onchange = (e) => { prefs.muted = !e.target.checked; store.set('bp:muted', prefs.muted ? '1' : '0'); if (!prefs.muted) beep(); };
+    $('pfOk').onclick = closeModal;
+  };
+
   $('btnLedger').onclick = () => openLedger();
-  const STATUS = { table: ['за столом', 'g'], queue: ['ждёт стол', 'g'], idle: ['ждёт стол', 'g'], sitout: ['пропускает', 'y'], left: ['вышел', 'r'] };
+  const STATUS = { table: ['за столом', 'g'], queue: ['ждёт стол', 'g'], sitout: ['пропускает', 'y'], left: ['вышел', 'r'] };
   function openLedger() {
     const isHost = S.me.isHost;
     const rows = [...S.players].sort((a, b) => b.net - a.net);
     const totalNet = rows.reduce((a, p) => a + p.net, 0);
+    const sg = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(Math.abs(n));
     const m = modal(`<h3>Итоги игры</h3>
       <table class="ledger"><thead><tr><th>Игрок</th><th>Закуп</th><th>Фишки</th><th>Итог</th>${isHost ? '<th></th>' : ''}</tr></thead><tbody>
       ${rows.map((p) => {
         const [sl, sc] = STATUS[p.status] || ['', ''];
-        return `<tr><td>${esc(p.name)}${p.isHost ? '<span class="badge">хост</span>' : ''}<span class="badge ${p.connected || p.status === 'left' ? sc : 'r'}">${p.connected || p.status === 'left' ? sl : 'офлайн'}</span></td>
-          <td>${fmt(p.buyIn)}</td><td>${fmt(p.chips)}</td><td class="${netCls(p.net)}"><b>${signed(p.net)}</b></td>
+        const on = p.connected || p.status === 'left';
+        return `<tr><td>${esc(p.name)}${p.isHost ? '<span class="badge">хост</span>' : ''}<span class="badge ${on ? sc : 'r'}">${on ? sl : 'офлайн'}</span>${p.tables > 1 ? `<span class="badge">${p.tables} стола</span>` : ''}</td>
+          <td>${fmt(p.buyIn)}</td><td>${fmt(p.chips)}</td><td class="${netCls(p.net)}"><b>${sg(p.net)}</b></td>
           ${isHost ? `<td class="act"><button data-adj="${p.id}" title="Добавить/снять фишки">±</button>${p.id !== S.me.id ? ` <button data-host="${p.id}" title="Сделать хостом">♛</button> <button class="danger" data-kick="${p.id}" title="Удалить">✕</button>` : ''}</td>` : ''}</tr>`;
       }).join('')}
       </tbody></table>
       ${totalNet !== 0 ? `<div class="muted" style="font-size:12px">Сумма не равна нулю на ${fmt(Math.abs(totalNet))} — эти фишки сейчас в банках раздач.</div>` : ''}
-      <div class="btns"><button id="lgSound">${muted ? 'Включить звук' : 'Выключить звук'}</button><button id="lgCopy">Скопировать итоги</button><button id="lgLeave" class="danger">Выйти из игры</button><button class="primary" id="lgClose">Закрыть</button></div>`);
+      <div class="btns"><button id="lgCopy">Скопировать итоги</button><button class="primary" id="lgClose">Закрыть</button></div>`);
     $('lgClose').onclick = closeModal;
-    $('lgSound').onclick = () => {
-      muted = !muted;
-      store.set('bp:muted', muted ? '1' : '0');
-      $('lgSound').textContent = muted ? 'Включить звук' : 'Выключить звук';
-      if (!muted) beep();
-    };
     $('lgCopy').onclick = async () => {
-      const txt = rows.map((p) => `${p.name}: ${signed(p.net)} (закуп ${p.buyIn}, фишки ${p.chips})`).join('\n');
+      const txt = rows.map((p) => `${p.name}: ${(p.net > 0 ? '+' : '') + p.net} (закуп ${p.buyIn}, фишки ${p.chips})`).join('\n');
       try { await navigator.clipboard.writeText(txt); toast('Итоги скопированы'); } catch { toast('Не удалось скопировать'); }
-    };
-    $('lgLeave').onclick = () => {
-      if (confirm('Выйти из игры? Ваш результат останется в итогах, вернуться можно по ссылке.')) { send({ t: 'leave' }); closeModal(); }
     };
     m.querySelectorAll('[data-adj]').forEach((b) => (b.onclick = () => {
       const v = prompt('Сколько фишек добавить игроку (отрицательное число — снять)? Учитывается в закупе.');
@@ -551,17 +820,17 @@
     }));
   }
 
-  $('btnSettings').onclick = () => {
+  $('btnHost').onclick = () => {
     const st = S.game.settings;
     const f = (k, label, extra = '') => `<label>${label}<input type="number" id="st_${k}" value="${st[k]}" ${extra}></label>`;
     modal(`<h3>Настройки хоста</h3>
       <div class="form" style="padding:0;border:0;background:none">
         <div class="row2">${f('sb', 'Малый блайнд', 'min=1')}${f('bb', 'Большой блайнд', 'min=1')}</div>
-        <div class="row2">${f('buyIn', 'Стартовый закуп', 'min=1')}${f('maxBuyIn', 'Макс. стек при докупке', 'min=1')}</div>
+        <div class="row2">${f('buyIn', 'Стартовый закуп', 'min=1')}${f('maxBuyIn', 'Макс. стек на столе', 'min=1')}</div>
         <div class="row2">${f('actionTime', 'Время на ход, сек', 'min=5 max=300')}${f('minTable', 'Мин. игроков за столом', 'min=2 max=6')}</div>
         ${f('waitSec', 'Сколько секунд ждать полный стол, прежде чем сажать неполный', 'min=0 max=60')}
-        <label style="display:flex;flex-direction:row;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="st_rit" ${st.rit !== false ? 'checked' : ''}> Мультиборд при олл-ине один на один (до 3 досок)</label>
-        <div class="muted" style="font-size:13px">Новые блайнды действуют со следующей раздачи. Если игроков мало, можно уменьшить «Мин. игроков за столом».</div>
+        <label class="check" style="color:var(--text)"><input type="checkbox" id="st_rit" ${st.rit !== false ? 'checked' : ''}> Мультиборд при олл-ине один на один (до 3 досок)</label>
+        <div class="muted" style="font-size:13px">Новые блайнды действуют со следующей раздачи. Если игроков мало, уменьшите «Мин. игроков за столом».</div>
       </div>
       <div class="btns"><button id="stPause">${S.game.paused ? 'Продолжить игру' : 'Пауза'}</button><button id="stCancel">Отмена</button><button class="primary" id="stSave">Сохранить</button></div>`);
     $('stCancel').onclick = closeModal;
@@ -575,6 +844,5 @@
     };
   };
 
-  window.addEventListener('resize', () => S && S.table && renderTable(S.table));
   connect();
 })();

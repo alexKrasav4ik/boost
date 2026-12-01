@@ -11,38 +11,32 @@
 <body>
 <div id="app" class="hidden">
   <header class="top">
-    <div class="brand">BOOST<span>poker</span></div>
-    <span class="chip" id="blinds"></span>
-    <span class="chip hide-sm" id="poolChip"></span>
+    <div class="brand hide-sm">BOOST<span>poker</span></div>
+    <span class="chip hide-sm" id="blinds"></span>
+    <span class="chip hide-md" id="poolChip"></span>
     <div class="spacer"></div>
     <div class="mychips"><b id="myChips">0</b><small id="myNet"></small></div>
-    <button id="btnRebuy" title="Докупить фишки">Докупить</button>
+    <button id="btnAdd" title="Открыть ещё один стол (до 4)">+ Стол</button>
     <button id="btnLedger" title="Результаты игроков">Итоги</button>
+    <button id="btnPrefs" title="Отображение и звук">Настройки</button>
     <button id="btnInvite" class="hide-sm">Пригласить</button>
-    <button id="btnSettings" class="hidden" title="Настройки хоста">Хост</button>
-    <button id="btnSide" class="side-toggle" title="Чат и история">Чат</button>
+    <button id="btnHost" class="hidden" title="Настройки хоста">Хост</button>
+    <button id="btnSide" title="Чат, лог и история">Чат</button>
+    <button id="btnLeave" class="danger" title="Выйти из игры">Выйти</button>
   </header>
-  <div class="body">
-    <main id="stage">
-      <div id="tableWrap" class="table-wrap hidden">
-        <div class="felt"></div>
-        <div class="center"><div class="handno" id="handNo"></div><div class="boards" id="board"></div><div id="pot"></div><div id="resultBanner"></div></div>
-        <div id="seats"></div>
-      </div>
-      <div id="waiting" class="waiting hidden"></div>
-    </main>
-    <aside class="side" id="side">
-      <div class="tabs">
-        <button data-tab="chat" class="on">Чат</button>
-        <button data-tab="log">Лог стола</button>
-        <button data-tab="hist">Мои раздачи</button>
-      </div>
-      <div class="pane" id="pane"></div>
-      <form class="chat-in" id="chatForm"><input type="text" id="chatInput" maxlength="200" placeholder="Сообщение…" autocomplete="off"><button>→</button></form>
-    </aside>
-  </div>
-  <footer class="actions" id="actions"></footer>
+  <div id="tabsBar" class="tabs-bar hidden"></div>
+  <main id="grid" class="grid"></main>
 </div>
+<aside class="side" id="side">
+  <div class="tabs">
+    <button data-tab="chat" class="on">Чат</button>
+    <button data-tab="log">Лог стола</button>
+    <button data-tab="hist">Мои раздачи</button>
+    <button class="close" id="sideClose" title="Закрыть">✕</button>
+  </div>
+  <div class="pane" id="pane"></div>
+  <form class="chat-in" id="chatForm"><input type="text" id="chatInput" maxlength="200" placeholder="Сообщение…" autocomplete="off"><button>→</button></form>
+</aside>
 <div id="modalRoot"></div>
 <div id="toast" class="toast hidden"></div>
 <div id="banner" class="banner hidden">Нет соединения с сервером — переподключаемся…</div>
