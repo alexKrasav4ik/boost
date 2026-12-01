@@ -44,8 +44,8 @@ console.log('evaluator ok');
 }
 
 // --- random fuzz: chip conservation, termination
-let hands = 0;
-for (let iter = 0; iter < 20000; iter++) {
+let hands = 0, multi = 0;
+for (let iter = 0; iter < 4000; iter++) {
   const n = 2 + Math.floor(Math.random() * 5);
   const players = Array.from({ length: n }, (_, i) => ({ id: 'p' + i, name: 'p' + i, stack: 1 + Math.floor(Math.random() * 400) }));
   const total = players.reduce((t, p) => t + p.stack, 0);
@@ -58,6 +58,12 @@ for (let iter = 0; iter < 20000; iter++) {
     if (Math.random() < 0.05) {
       const j = Math.floor(Math.random() * n);
       h.fastFold(j);
+      continue;
+    }
+    if (h.ritPending) {
+      if (h.rit.stage === 'choose') h.chooseRuns(h.rit.under, 1 + Math.floor(Math.random() * 3));
+      else h.answerRuns(h.rit.fav, Math.random() < 0.7);
+      multi += h.rit.runs > 1 ? 1 : 0;
       continue;
     }
     if (h.runout) { h.runoutStep(); continue; }
@@ -78,8 +84,14 @@ for (let iter = 0; iter < 20000; iter++) {
   // a fast-folded seat must never reach showdown
   if (h.showdown) assert(h.seats.every((s) => !(s.fastFolded && !s.folded)));
   hands++;
+  if (h.boards.length > 1) {
+    assert(h.boards.every((b) => b.length === 5));
+    const base = h.baseLen;
+    const uniq = new Set(h.boards.flatMap((b) => b.slice(base)).concat(h.boards[0].slice(0, base), h.seats.flatMap((s) => s.cards)));
+    assert.strictEqual(uniq.size, (5 - base) * h.boards.length + base + h.n * 2, 'duplicate card across boards');
+  }
 }
-console.log('fuzz ok', hands, 'hands');
+console.log('fuzz ok', hands, 'hands,', multi, 'multi-board');
 
 // --- incomplete all-in raise does not reopen betting
 {

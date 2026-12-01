@@ -24,7 +24,7 @@ for (let i = 0; i < 9; i++) {
   g.setConnected(p, +1);
   ps.push(p);
 }
-let maxTables = 0, folds = 0, actions = 0, rebuys = 0, timeouts = 0;
+let multi = 0, maxTables = 0, folds = 0, actions = 0, rebuys = 0, timeouts = 0;
 const handsSeen = new Set();
 for (let step = 0; step < 60000; step++) {
   clock += 100;
@@ -45,6 +45,11 @@ for (let step = 0; step < 60000; step++) {
     view.table.seats.forEach((s, j) => {
       if (j !== i && !h.seats[j].shown && s.cards) assert.deepStrictEqual(s.cards, ['??', '??']);
     });
+    if (h.ritPending && Math.random() < 0.2) {
+      if (h.rit.stage === 'choose' && h.rit.under === i) g.command(p, { t: 'rit', n: 1 + Math.floor(Math.random() * 3) });
+      else if (h.rit.stage === 'accept' && h.rit.fav === i) { g.command(p, { t: 'ritAnswer', yes: Math.random() < 0.7 }); if (h.boards.length > 1) multi++; }
+      continue;
+    }
     if (view.table.canFastFold && Math.random() < 0.02) { g.command(p, { t: 'act', kind: 'fold' }); folds++; continue; }
     if (h.toAct !== i) continue;
     if (Math.random() < 0.3) continue; // think
@@ -73,12 +78,14 @@ for (let step = 0; step < 60000; step++) {
   }
 }
 invariant(g);
-console.log({ hands: handsSeen.size, maxTables, folds, actions, rebuys, timeouts });
+console.log({ multi, hands: handsSeen.size, maxTables, folds, actions, rebuys, timeouts });
 assert(handsSeen.size > 500, 'enough hands played');
 assert(maxTables >= 2, 'pool forms parallel tables');
 assert.strictEqual(ps[8].status, 'left');
 assert.strictEqual(ps[7].status, 'left');
 const ledger = g.stateFor(ps[0]).players;
 const net = ledger.reduce((a, p) => a + p.net, 0);
-console.log('ledger net sum (≈0 except chips in live pots):', net);
+const inPots = [...g.tables.values()].filter((t) => !t.finished).reduce((a, t) => a + t.hand.potTotal, 0);
+console.log('ledger net sum', net, 'chips in live pots', inPots);
+assert.strictEqual(net + inPots, 0);
 console.log('game sim ok');

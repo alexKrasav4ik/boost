@@ -37,6 +37,16 @@ function bot(name) {
       else if (m.me.status === 'sitout') ws.send(JSON.stringify({ t: 'sitout', value: false }));
       if (!T) return;
       stats.hands.add(T.no);
+      if (T.rit && T.rit.stage === 'choose' && T.rit.under === T.mySeat && pending !== 'rit' + T.id) {
+        pending = 'rit' + T.id;
+        setTimeout(() => ws.send(JSON.stringify({ t: 'rit', n: 1 + Math.floor(Math.random() * 3) })), 800);
+        return;
+      }
+      if (T.rit && T.rit.stage === 'accept' && T.rit.fav === T.mySeat && pending !== 'ra' + T.id) {
+        pending = 'ra' + T.id;
+        setTimeout(() => ws.send(JSON.stringify({ t: 'ritAnswer', yes: true })), 800);
+        return;
+      }
       if (T.done) { if (Math.random() < 0.5) ws.send(JSON.stringify({ t: 'next' })); return; }
       if (T.canFastFold && Math.random() < 0.1) { ws.send(JSON.stringify({ t: 'act', kind: 'fold' })); return; }
       if (!T.legal || pending === T.id + T.toAct + ':' + T.currentBet + ':' + T.street) return;

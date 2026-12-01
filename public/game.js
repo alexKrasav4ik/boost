@@ -104,10 +104,22 @@
 
   // ---------- cards
   const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
-  function cardHtml(c, cls = '') {
-    if (!c || c === '??') return `<div class="card back ${cls}"></div>`;
+  // Pokerdom-style four-colour cards. `anim` = [delayMs, firstSeenAt] for the deal/flip animation.
+  const seenAt = new Map();
+  function cardHtml(c, cls = '', animKey = null, stagger = 0, anim = 'deal') {
+    let style = '';
+    if (animKey) {
+      const now = performance.now();
+      if (!seenAt.has(animKey)) seenAt.set(animKey, now);
+      const el = now - seenAt.get(animKey);
+      if (el < 600 + stagger) {
+        cls += ' ' + anim;
+        style = ` style="animation-delay:${Math.round(stagger - el)}ms"`;
+      }
+    }
+    if (!c || c === '??') return `<div class="card back ${cls}"${style}></div>`;
     const r = c[0] === 'T' ? '10' : c[0];
-    return `<div class="card s-${c[1]} ${cls}"><b>${r}</b><i>${SUIT[c[1]]}</i></div>`;
+    return `<div class="card s-${c[1]} ${cls}"${style}><span class="ci"><b>${r}</b><i>${SUIT[c[1]]}</i></span><em${r === '10' ? ' class="ten"' : ''}>${r}</em></div>`;
   }
 
   // ---------- render
@@ -153,8 +165,15 @@
     const R = portrait ? [40, 41] : [44, 40];
     const RB = portrait ? [25, 24] : [31, 25];
     const me = T.mySeat < 0 ? 0 : T.mySeat;
-    const winSet = new Set();
-    if (T.done) T.seats.forEach((s) => (s.best5 || []).forEach((c) => s.won && winSet.add(c)));
+    const results = T.done && T.runResults ? T.runResults : null;
+    const multi = T.boards && T.boards.length > 1;
+    // cards that made a winning hand, per board
+    const winCards = (r) => new Set(results && results[r] ? results[r].cards : []);
+    const seatWinCards = (i) => {
+      const set = new Set();
+      if (results) results.forEach((rr) => rr && rr.winners.includes(i) && rr.cards.forEach((c) => set.add(c)));
+      return set;
+    };
 
     let html = '';
     T.seats.forEach((s, i) => {
@@ -162,10 +181,14 @@
       const [x, y] = seatXY(v, T.n, R);
       const cls = ['seat', s.me && 'me', s.turn && 'turn', s.folded && 'folded', T.done && s.won > 0 && 'winner', !s.connected && 'off'].filter(Boolean).join(' ');
       let cards = '';
-      if (s.cards) cards = s.cards.map((c) => cardHtml(c, T.done && winSet.size && s.won && winSet.has(c) ? 'hl' : '')).join('');
+      if (s.cards) {
+        const wc = seatWinCards(i);
+        cards = s.cards.map((c, k) => cardHtml(c, results && wc.has(c) ? 'hl' : '', `${T.id}:h${i}:${c === '??' ? k : c}`, k * 90, 'flip')).join('');
+      }
       let tag = '';
-      if (T.done && s.won > 0) tag = `<div class="tag win">+${fmt(s.won)}${s.handName ? ' · ' + esc(s.handName) : ''}</div>`;
-      else if (T.done && s.handName) tag = `<div class="tag">${esc(s.handName)}</div>`;
+      if (T.done && s.won > 0) tag = `<div class="tag win">+${fmt(s.won)}${s.handName && !multi ? ' · ' + esc(s.handName) : ''}</div>`;
+      else if (T.done && s.handName && !multi) tag = `<div class="tag">${esc(s.handName)}</div>`;
+      else if (s.equity != null) tag = `<div class="tag eq ${s.equity >= 50 ? 'up' : ''}">${s.allIn ? 'Олл-ин · ' : ''}${s.equity}%</div>`;
       else if (s.allIn) tag = `<div class="tag">Олл-ин</div>`;
       else if (s.lastAction) tag = `<div class="tag">${esc(s.lastAction)}</div>`;
       const timer = s.turn ? `<div class="timer"><i data-timer></i></div>` : '';
@@ -184,12 +207,29 @@
     });
     $('seats').innerHTML = html;
 
-    // board (animate only newly dealt cards)
-    const boardEl = $('board');
-    const had = boardEl.dataset.key === String(T.id) ? +boardEl.dataset.count : 0;
-    boardEl.innerHTML = T.board.map((c, k) => cardHtml(c, (k >= had ? 'deal ' : '') + (T.done && winSet.size ? (winSet.has(c) ? 'hl' : 'dim') : ''))).join('');
-    boardEl.dataset.key = T.id;
-    boardEl.dataset.count = T.board.length;
+    // boards: new cards fly in and flip; a flop is dealt one card after another
+    const boards = T.boards && T.boards.length ? T.boards : [T.board];
+    const base = multi ? Math.min(...boards.map((b) => b.length), T.board.length) : 0;
+    let bh = '';
+    boards.forEach((b, r) => {
+      const wc = winCards(r);
+      const firstNew = b.length === 3 ? 0 : b.length - 1; // flop: stagger 3 cards
+      const cardsH = b.map((c, k) => {
+        const cls = results ? (wc.has(c) ? 'hl' : 'dim') : '';
+        const stagger = k >= firstNew && b.length === 3 ? k * 160 : 0;
+        return cardHtml(c, cls + (multi && k < base && r > 0 ? ' shared' : ''), `${T.id}:b${r}:${c}`, stagger);
+      }).join('');
+      const slots = Array.from({ length: 5 - b.length }, () => '<div class="card slot"></div>').join('');
+      let label = '';
+      if (multi) {
+        const rr = results && results[r];
+        label = rr
+          ? `<div class="run-res">${rr.winners.map((w) => esc(T.seats[w].name)).join(', ')} · ${esc(rr.name)}</div>`
+          : `<div class="run-res muted">${r === T.runIdx && !T.done ? 'крутим…' : r < T.runIdx ? '' : 'ждёт'}</div>`;
+      }
+      bh += `<div class="board${multi ? ' small' : ''}">${multi ? `<span class="run-no">${r + 1}</span>` : ''}${cardsH}${slots}${label}</div>`;
+    });
+    $('board').innerHTML = bh;
 
     if (T.done && T.pots) {
       $('pot').innerHTML = T.pots.length > 1
@@ -202,7 +242,9 @@
     if (T.done) {
       const mine = T.seats[T.mySeat];
       if (mine) banner = `<div class="result-banner">Вы: <b class="${netCls(mine.net)}">${signed(mine.net)}</b></div>`;
-    } else if (T.runout) banner = `<div class="result-banner">Олл-ин — докладываем борд</div>`;
+    } else if (T.rit && T.rit.stage !== 'done') {
+      banner = `<div class="result-banner">Олл-ин · ${T.rit.stage === 'choose' ? `${esc(T.seats[T.rit.under].name)} выбирает, сколько раз крутить` : `${esc(T.seats[T.rit.fav].name)} решает: крутить ${T.rit.offer} раза?`}</div>`;
+    } else if (T.runout && multi) banner = `<div class="result-banner">Крутим ${boards.length} раза</div>`;
     $('resultBanner').innerHTML = banner;
   }
 
@@ -263,9 +305,11 @@
     let mode, key;
     if (!T) { mode = 'none'; key = 'none'; }
     else if (T.done) { mode = 'done'; key = 'done' + T.id; }
+    else if (T.rit && T.rit.stage === 'choose' && T.rit.under === T.mySeat) { mode = 'ritChoose'; key = 'rc' + T.id; }
+    else if (T.rit && T.rit.stage === 'accept' && T.rit.fav === T.mySeat) { mode = 'ritAccept'; key = 'ra' + T.id; }
     else if (T.legal) { mode = 'turn'; key = ['turn', T.id, T.street, T.currentBet, JSON.stringify(T.legal)].join('|'); }
     else if (T.canFastFold) { mode = 'ff'; key = 'ff' + T.id; }
-    else { mode = 'wait'; key = 'wait' + T.id; }
+    else { mode = 'wait'; key = 'wait' + T.id + (T.rit ? T.rit.stage : '') + T.runout; }
     if (key === actionKey) return;
     actionKey = key;
 
@@ -278,13 +322,32 @@
       $('aNext').onclick = () => send({ t: 'next' });
       return;
     }
+    if (mode === 'ritChoose') {
+      const eq = T.seats[T.mySeat].equity;
+      el.innerHTML = `<span class="rit-q">Олл-ин${eq != null ? ` · у вас ${eq}%` : ''}. Сколько раз крутить борд?</span>
+        <button class="big btn-call" data-runs="1">1 раз</button><button class="big btn-raise" data-runs="2">2 раза</button><button class="big btn-raise" data-runs="3">3 раза</button>
+        <span class="hint" data-rit-left></span>`;
+      el.querySelectorAll('[data-runs]').forEach((b) => (b.onclick = () => send({ t: 'rit', n: +b.dataset.runs })));
+      beep();
+      return;
+    }
+    if (mode === 'ritAccept') {
+      const eq = T.seats[T.mySeat].equity;
+      el.innerHTML = `<span class="rit-q">Соперник предлагает крутить <b>${T.rit.offer}</b> раза${eq != null ? ` (у вас ${eq}%)` : ''}</span>
+        <button class="big btn-raise" id="ritYes">Принять</button><button class="big btn-fold" id="ritNo">Отказать</button><span class="hint" data-rit-left></span>`;
+      $('ritYes').onclick = () => send({ t: 'ritAnswer', yes: true });
+      $('ritNo').onclick = () => send({ t: 'ritAnswer', yes: false });
+      beep();
+      return;
+    }
     if (mode === 'ff') {
       el.innerHTML = `<button class="big btn-ff" id="aFF">Быстрый фолд<kbd>F</kbd></button><span class="hint">Сбросить сейчас и сразу перейти за новый стол.<br>Остальные увидят ваш фолд, когда дойдёт очередь.</span>`;
       $('aFF').onclick = () => send({ t: 'act', kind: 'fold' });
       return;
     }
     if (mode === 'wait') {
-      el.innerHTML = `<span class="hint">${T.runout ? 'Ждём борд…' : 'Ждём соперников…'}</span>`;
+      const rp = T.rit && T.rit.stage !== 'done';
+      el.innerHTML = `<span class="hint">${rp ? 'Соперник выбирает количество досок… <span data-rit-left></span>' : T.runout ? 'Раскладываем борд…' : 'Ждём соперников…'}</span>`;
       return;
     }
     const L = T.legal;
@@ -350,6 +413,8 @@
         bar.style.width = (frac * 100).toFixed(1) + '%';
         bar.classList.toggle('low', left < 6000);
       }
+      const rl = document.querySelector('[data-rit-left]');
+      if (rl && T.rit && T.rit.deadline) rl.textContent = `${Math.max(0, Math.ceil((T.rit.deadline - sNow()) / 1000))} с`;
       const nl = document.querySelector('[data-left]');
       if (nl && T.endAt) nl.textContent = `(${Math.max(0, Math.ceil((T.endAt - sNow()) / 1000))})`;
     } else if (S) {
@@ -495,6 +560,7 @@
         <div class="row2">${f('buyIn', 'Стартовый закуп', 'min=1')}${f('maxBuyIn', 'Макс. стек при докупке', 'min=1')}</div>
         <div class="row2">${f('actionTime', 'Время на ход, сек', 'min=5 max=300')}${f('minTable', 'Мин. игроков за столом', 'min=2 max=6')}</div>
         ${f('waitSec', 'Сколько секунд ждать полный стол, прежде чем сажать неполный', 'min=0 max=60')}
+        <label style="display:flex;flex-direction:row;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" id="st_rit" ${st.rit !== false ? 'checked' : ''}> Мультиборд при олл-ине один на один (до 3 досок)</label>
         <div class="muted" style="font-size:13px">Новые блайнды действуют со следующей раздачи. Если игроков мало, можно уменьшить «Мин. игроков за столом».</div>
       </div>
       <div class="btns"><button id="stPause">${S.game.paused ? 'Продолжить игру' : 'Пауза'}</button><button id="stCancel">Отмена</button><button class="primary" id="stSave">Сохранить</button></div>`);
@@ -503,6 +569,7 @@
     $('stSave').onclick = () => {
       const keys = ['sb', 'bb', 'buyIn', 'maxBuyIn', 'actionTime', 'minTable', 'waitSec'];
       const settings = Object.fromEntries(keys.map((k) => [k, +$('st_' + k).value]));
+      settings.rit = $('st_rit').checked;
       send({ t: 'settings', settings });
       closeModal();
     };
