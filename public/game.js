@@ -10,7 +10,13 @@
   };
 
   // ---------- personal display settings
-  const prefs = { inBB: store.get('bp:inBB') === '1', muted: store.get('bp:muted') === '1' };
+  const prefs = {
+    inBB: store.get('bp:inBB') === '1',
+    muted: store.get('bp:muted') === '1',
+    layout: store.get('bp:layout') || 'auto', // auto | grid | row | col
+    shape: store.get('bp:shape') || 'auto', // auto | land | port
+  };
+  const shapeFor = (w, h) => (prefs.shape !== 'auto' ? prefs.shape : w / h < 0.85 ? 'port' : 'land');
   const curBB = () => (S ? S.game.settings.bb : 1);
   // amount as chips or in big blinds
   function A(n, bb = curBB()) {
@@ -168,7 +174,7 @@
     const w = t.el.clientWidth;
     const h = t.el.clientHeight;
     if (!w || !h) return;
-    const mode = w / h < 0.85 ? 'port' : 'land';
+    const mode = shapeFor(w, h);
     if (mode !== t.mode) {
       t.mode = mode;
       buildStage(t);
@@ -259,11 +265,14 @@
     const H = grid.clientHeight || window.innerHeight;
     // choose the arrangement that gives the biggest tables
     const scaleFor = (w, h) => {
-      const [dw, dh] = DIMS[w / h < 0.85 ? 'port' : 'land'];
+      const [dw, dh] = DIMS[shapeFor(w, h)];
       return Math.min(w / dw, h / dh);
     };
     let cols = 1, rows = 1;
-    if (n === 2) {
+    if (prefs.layout === 'row') cols = n;
+    else if (prefs.layout === 'col') rows = n;
+    else if (prefs.layout === 'grid') { cols = Math.min(n, 2); rows = Math.ceil(n / 2); }
+    else if (n === 2) {
       if (scaleFor(W / 2, H) >= scaleFor(W, H / 2)) cols = 2; else rows = 2;
     } else if (n >= 3) {
       const opts = [[2, 2], [4, 1], [1, 4]].filter(([c, r]) => c * r >= n);
@@ -343,7 +352,7 @@
     const bb = T.bb;
     t.q('.handno').textContent = T.boards && T.boards.length > 1 ? '' : `Раздача #${T.no}`;
     const R = port ? [38, 40] : [44, 37];
-    const RB = port ? [16, 21] : [30, 24];
+    const RB = port ? [16, 19] : [30, 19];
     const me = T.mySeat < 0 ? 0 : T.mySeat;
     const results = T.done && T.runResults ? T.runResults : null;
     const multi = T.boards && T.boards.length > 1;
@@ -776,10 +785,22 @@
     modal(`<h3>Настройки отображения</h3>
       <label class="check"><input type="checkbox" id="pfBB" ${prefs.inBB ? 'checked' : ''}> Показывать банк, ставки и стеки в больших блайндах (ББ)</label>
       <label class="check"><input type="checkbox" id="pfSound" ${!prefs.muted ? 'checked' : ''}> Звук, когда ваш ход</label>
+      <div><b>Расположение столов</b><div class="seg" id="pfLayout">
+        ${[['auto', 'Авто'], ['grid', 'Сетка 2×2'], ['row', 'В ряд'], ['col', 'Друг под другом']].map(([v, l]) => `<button data-v="${v}" class="${prefs.layout === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div><b>Форма стола</b><div class="seg" id="pfShape">
+        ${[['auto', 'Авто'], ['land', 'Горизонтальный'], ['port', 'Вертикальный']].map(([v, l]) => `<button data-v="${v}" class="${prefs.shape === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
       <div class="muted" style="font-size:13px">Эти настройки только для вас и сохраняются в этом браузере.</div>
       <div class="btns"><button class="primary" id="pfOk">Готово</button></div>`);
     $('pfBB').onchange = (e) => { prefs.inBB = e.target.checked; store.set('bp:inBB', prefs.inBB ? '1' : '0'); render(); };
     $('pfSound').onchange = (e) => { prefs.muted = !e.target.checked; store.set('bp:muted', prefs.muted ? '1' : '0'); if (!prefs.muted) beep(); };
+    const seg = (id, key) => $(id).querySelectorAll('button').forEach((b) => (b.onclick = () => {
+      prefs[key] = b.dataset.v;
+      store.set('bp:' + key, b.dataset.v);
+      $(id).querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      render();
+    }));
+    seg('pfLayout', 'layout');
+    seg('pfShape', 'shape');
     $('pfOk').onclick = closeModal;
   };
 

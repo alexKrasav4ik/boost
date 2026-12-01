@@ -274,3 +274,7 @@ table.ledger { width: 100%; border-collapse: collapse; font-size: 14px; }
   .grid { padding: 0; }
   .tile { border-radius: 0; }
 }
+
+.seg { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.seg button { padding: 7px 12px; font-size: 14px; }
+.seg button.on { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 700; }
